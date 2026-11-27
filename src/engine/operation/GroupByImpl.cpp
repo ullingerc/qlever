@@ -667,6 +667,15 @@ sparqlExpression::EvaluationContext GroupByImpl::createEvaluationContext(
 Result GroupByImpl::computeResult(bool requestLaziness) {
   AD_LOG_DEBUG << "GroupBy result computation..." << std::endl;
 
+  // Yield the result of the optimizations that read the blocks of an index
+  // scan in chunks if requested (see `computeGroupByForFullIndexScanLazily`
+  // and `computeGroupByObjectWithCountLazily`).
+  if (requestLaziness) {
+    if (auto chunks = computeGroupByOfIndexScanLazily(CHUNK_SIZE)) {
+      return {std::move(chunks).value(), resultSortedOn()};
+    }
+  }
+
   if (auto idTable = computeOptimizedGroupByIfPossible()) {
     // Note: The optimized group bys currently all include index scans and thus
     // can never produce local vocab entries. If this should ever change, then
@@ -982,6 +991,12 @@ std::optional<IdTable> GroupByImpl::computeGroupByForSingleIndexScan() const {
 
 // ____________________________________________________________________________
 std::optional<IdTable> GroupByImpl::computeGroupByObjectWithCount() const {
+  return concatenateChunks(computeGroupByObjectWithCountLazily());
+}
+
+// ____________________________________________________________________________
+std::optional<Result::LazyResult>
+GroupByImpl::computeGroupByObjectWithCountLazily(size_t minChunkSize) const {
   // The child must be an `IndexScan` with exactly two variables.
   auto indexScan =
       std::dynamic_pointer_cast<IndexScan>(_subtree->getRootOperation());
@@ -1023,17 +1038,27 @@ std::optional<IdTable> GroupByImpl::computeGroupByObjectWithCount() const {
   // NOTE: Use the `LocatedTriplesState` of the `IndexScan` (see
   // `computeGroupByForSingleIndexScan` for details).
   const auto& permutation = indexScan->permutation();
-  auto result = permutation.getDistinctCol1IdsAndCounts(
+  auto chunks = permutation.getDistinctCol1IdsAndCounts(
       col0Id.value(), cancellationHandle(), indexScan->locatedTriplesState(),
-      executor(), indexScan->getLimitOffset());
+      executor(), indexScan->getLimitOffset(), minChunkSize);
 
   indexScan->updateRuntimeInformationWhenOptimizedOut({});
 
-  return result;
+  return Result::LazyResult{ad_utility::CachingTransformInputRange(
+      std::move(chunks), [allocator = allocator()](IdTable& table) {
+        return Result::IdTableVocabPair{std::move(table),
+                                        LocalVocab{allocator}};
+      })};
 }
 
 // _____________________________________________________________________________
 std::optional<IdTable> GroupByImpl::computeGroupByForFullIndexScan() const {
+  return concatenateChunks(computeGroupByForFullIndexScanLazily());
+}
+
+// _____________________________________________________________________________
+std::optional<Result::LazyResult>
+GroupByImpl::computeGroupByForFullIndexScanLazily(size_t minChunkSize) const {
   if (_groupByVariables.size() != 1) {
     return std::nullopt;
   }
@@ -1084,21 +1109,58 @@ std::optional<IdTable> GroupByImpl::computeGroupByForFullIndexScan() const {
   //
   // NOTE: Use the `LocatedTriplesState` of the `IndexScan` (see
   // `computeGroupByForSingleIndexScan` for details).
-  auto table = permutation.value().getDistinctCol0IdsAndCounts(
+  auto chunks = permutation.value().getDistinctCol0IdsAndCounts(
       cancellationHandle(), operation->locatedTriplesState(), executor(),
-      operation->getLimitOffset());
-  if (numCounts == 0) {
-    table.setColumnSubset(std::array{ColumnIndex{0}});
-  } else if (!variableIsBoundInSubtree) {
-    // The variable inside the COUNT() is not part of the input, so it is always
-    // unbound and has a count of 0 in each group.
-    ql::ranges::fill(table.getColumn(1), Id::makeFromInt(0));
-  }
+      operation->getLimitOffset(), minChunkSize);
 
   // TODO<joka921> This optimization should probably also apply if
   // the query is `SELECT DISTINCT ?s WHERE {?s ?p ?o} ` without a
   // GROUP BY, but that needs to be implemented in the `DISTINCT` operation.
-  return table;
+  return Result::LazyResult{ad_utility::CachingTransformInputRange(
+      std::move(chunks), [allocator = allocator(), numCounts,
+                          variableIsBoundInSubtree](IdTable& table) {
+        if (numCounts == 0) {
+          table.setColumnSubset(std::array{ColumnIndex{0}});
+        } else if (!variableIsBoundInSubtree) {
+          // The variable inside the COUNT() is not part of the input, so it is
+          // always unbound and has a count of 0 in each group.
+          ql::ranges::fill(table.getColumn(1), Id::makeFromInt(0));
+        }
+        return Result::IdTableVocabPair{std::move(table),
+                                        LocalVocab{allocator}};
+      })};
+}
+
+// _____________________________________________________________________________
+std::optional<Result::LazyResult> GroupByImpl::computeGroupByOfIndexScanLazily(
+    size_t minChunkSize) const {
+  // TODO<C++23> Use `std::optional::or_else`.
+  if (!getRuntimeParameter<
+          &RuntimeParameters::groupByDisableIndexScanOptimizations_>()) {
+    if (auto chunks = computeGroupByForFullIndexScanLazily(minChunkSize)) {
+      return chunks;
+    }
+  }
+  return computeGroupByObjectWithCountLazily(minChunkSize);
+}
+
+// _____________________________________________________________________________
+std::optional<IdTable> GroupByImpl::concatenateChunks(
+    std::optional<Result::LazyResult> chunks) const {
+  if (!chunks.has_value()) {
+    return std::nullopt;
+  }
+  // NOTE: With a single chunk (the default of the `minChunkSize`), the chunk
+  // is moved and not copied.
+  IdTable result{getResultWidth(), allocator()};
+  for (auto& [table, localVocab] : chunks.value()) {
+    if (result.empty()) {
+      result = std::move(table);
+    } else {
+      result.insertAtEnd(table);
+    }
+  }
+  return result;
 }
 
 // ____________________________________________________________________________

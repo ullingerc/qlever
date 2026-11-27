@@ -53,6 +53,10 @@ class GroupByImpl : public Operation {
   // variables have been removed.
   bool isImplicitGroupBy_;
 
+  // The minimum number of rows of the chunks that are yielded by
+  // `computeGroupByOfIndexScanLazily`.
+  static constexpr size_t CHUNK_SIZE = 100'000;
+
  public:
   /**
    * @brief Represents an aggregate alias in the select part of the query.
@@ -230,6 +234,11 @@ class GroupByImpl : public Operation {
   // the SELECT clause.
   std::optional<IdTable> computeGroupByObjectWithCount() const;
 
+  // The same, but yield the result in chunks of at least `minChunkSize` rows
+  // (see `CompressedRelationReader::getDistinctColIdsAndCounts`).
+  std::optional<Result::LazyResult> computeGroupByObjectWithCountLazily(
+      size_t minChunkSize = std::numeric_limits<size_t>::max()) const;
+
   // Check if the query represented by this GROUP BY is of the following form:
   //
   //   SELECT ?x (COUNT(?x) as ?count) WHERE {
@@ -242,6 +251,21 @@ class GroupByImpl : public Operation {
   // the example it is possible to only select `?x` or to only select the
   // `COUNT`.
   std::optional<IdTable> computeGroupByForFullIndexScan() const;
+
+  // The same, but yield the result in chunks of at least `minChunkSize` rows
+  // (see `CompressedRelationReader::getDistinctColIdsAndCounts`).
+  std::optional<Result::LazyResult> computeGroupByForFullIndexScanLazily(
+      size_t minChunkSize = std::numeric_limits<size_t>::max()) const;
+
+  // Return the result of `computeGroupByForFullIndexScanLazily` or
+  // `computeGroupByObjectWithCountLazily` if one of them applies.
+  std::optional<Result::LazyResult> computeGroupByOfIndexScanLazily(
+      size_t minChunkSize) const;
+
+  // Concatenate the `chunks` into a single `IdTable`. Return `std::nullopt` if
+  // the `chunks` are `std::nullopt`.
+  std::optional<IdTable> concatenateChunks(
+      std::optional<Result::LazyResult> chunks) const;
 
   // Check if the query represented by this GROUP BY is of the following form:
   //

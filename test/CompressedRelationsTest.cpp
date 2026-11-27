@@ -1636,7 +1636,7 @@ TEST(CompressedRelationReader, getDistinctCol0IdsChecksItsPreconditions) {
 
 // Test that `getDistinctColIdsAndCounts` yields the same counts as grouping
 // the rows of a full scan, both for the `col0Id`s and for the `col1Id`s of a
-// fixed `col0Id`.
+// fixed `col0Id`, and that it yields them in chunks of the requested size.
 TEST(CompressedRelationReader, getDistinctColIdsAndCounts) {
   // Relation 1 spans several blocks of its own, its `col1Id` changes every
   // three rows. Relations 2 to 30 have two triples each, so their blocks
@@ -1657,7 +1657,9 @@ TEST(CompressedRelationReader, getDistinctColIdsAndCounts) {
 
   // Expect that the counts for the `col0Id`s (or for the `col1Id`s of the
   // `col0Id` if it is given) are those of the rows of the scan, with the
-  // `limitOffset` applied to these rows. Return the number of distinct values.
+  // `limitOffset` applied to these rows, for every `minChunkSize`. Also expect
+  // that without a `limitOffset`, all chunks but the last have at least
+  // `minChunkSize` rows. Return the number of distinct values.
   auto expectCountsOfScan = [&](const LocatedTriplesPerBlock& locatedTriples,
                                 std::optional<Id> col0Id,
                                 LimitOffsetClause limitOffset = {},
@@ -1677,10 +1679,24 @@ TEST(CompressedRelationReader, getDistinctColIdsAndCounts) {
         expected.push_back({colId, I(1)});
       }
     }
-    EXPECT_EQ(reader->getDistinctColIdsAndCounts(
-                  col0Id.has_value() ? 1 : 0, scanSpecAndBlocks,
-                  cancellationHandle, locatedTriples, executor(), limitOffset),
-              expected);
+    for (size_t minChunkSize :
+         {size_t{0}, size_t{2}, std::numeric_limits<size_t>::max()}) {
+      IdTable result{2, ad_utility::makeUnlimitedAllocator<Id>()};
+      std::vector<size_t> chunkSizes;
+      for (const IdTable& chunk : reader->getDistinctColIdsAndCounts(
+               col0Id.has_value() ? 1 : 0, scanSpecAndBlocks,
+               cancellationHandle, locatedTriples, executor(), limitOffset,
+               minChunkSize)) {
+        EXPECT_FALSE(chunk.empty());
+        chunkSizes.push_back(chunk.numRows());
+        result.insertAtEnd(chunk);
+      }
+      EXPECT_EQ(result, expected);
+      if (limitOffset.isUnconstrained() && !chunkSizes.empty()) {
+        chunkSizes.pop_back();
+        EXPECT_THAT(chunkSizes, ::testing::Each(::testing::Ge(minChunkSize)));
+      }
+    }
     return expected.numRows();
   };
 
@@ -1733,12 +1749,16 @@ TEST(CompressedRelationReader, getDistinctColIdsAndCountsDuplicatesInGraphs) {
   auto [blocks, metaData, reader] = writeAndOpenRelations(inputs, filename, 8);
   auto locatedTriples = makeLocatedTriplesPerBlock(blocks, {}, true);
   auto getCounts = [&](std::optional<Id> col0Id) {
-    return reader->getDistinctColIdsAndCounts(
-        col0Id.has_value() ? 1 : 0,
-        {ScanSpecification{col0Id, std::nullopt, std::nullopt},
-         getBlockMetadataRangesfromVec(blocks)},
-        std::make_shared<ad_utility::CancellationHandle<>>(), locatedTriples,
-        executor(), {});
+    IdTable result{2, ad_utility::makeUnlimitedAllocator<Id>()};
+    for (const IdTable& chunk : reader->getDistinctColIdsAndCounts(
+             col0Id.has_value() ? 1 : 0,
+             {ScanSpecification{col0Id, std::nullopt, std::nullopt},
+              getBlockMetadataRangesfromVec(blocks)},
+             std::make_shared<ad_utility::CancellationHandle<>>(),
+             locatedTriples, executor(), {})) {
+      result.insertAtEnd(chunk);
+    }
+    return result;
   };
 
   // There are two distinct triples, both with `col0Id` 1 and `col1Id` 0.

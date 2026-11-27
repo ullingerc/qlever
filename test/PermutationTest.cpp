@@ -95,11 +95,14 @@ TEST(Permutation, getDistinctCol0Ids) {
   // Without a filter, the result has to be the same as that of the eager
   // `getDistinctCol0IdsAndCounts`, whose first column also holds the distinct
   // `col0Id`s.
-  IdTable expected = pso.getDistinctCol0IdsAndCounts(
-      cancellationHandle, locatedTriplesState, executor(), {});
+  std::vector<Id> expected;
+  for (const IdTable& table : pso.getDistinctCol0IdsAndCounts(
+           cancellationHandle, locatedTriplesState, executor(), {})) {
+    ql::ranges::copy(table.getColumn(0), std::back_inserter(expected));
+  }
   auto getId = ad_utility::testing::makeGetId(index);
   EXPECT_THAT(getDistinctCol0Ids(std::nullopt).getColumn(0),
-              ::testing::ElementsAreArray(expected.getColumn(0)));
+              ::testing::ElementsAreArray(expected));
   EXPECT_THAT(getDistinctCol0Ids(std::nullopt).getColumn(0),
               ::testing::IsSupersetOf({getId("<b>"), getId("<f>")}));
 

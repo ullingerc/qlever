@@ -159,15 +159,21 @@ void checkConsistencyBetweenPatternPredicateAndAdditionalColumn(
         col0IdTag);
   };
 
-  auto predicates = index.getImpl().PSO().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
-  for (const auto& predicate : predicates.getColumn(0)) {
-    checkConsistencyForPredicate(predicate);
+  for (const IdTable& predicates :
+       index.getImpl().PSO().getDistinctCol0IdsAndCounts(
+           cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(),
+           {})) {
+    for (const auto& predicate : predicates.getColumn(0)) {
+      checkConsistencyForPredicate(predicate);
+    }
   }
-  auto objects = index.getImpl().OSP().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
-  for (const auto& object : objects.getColumn(0)) {
-    checkConsistencyForObject(object);
+  for (const IdTable& objects :
+       index.getImpl().OSP().getDistinctCol0IdsAndCounts(
+           cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(),
+           {})) {
+    for (const auto& object : objects.getColumn(0)) {
+      checkConsistencyForObject(object);
+    }
   }
   // NOTE: The SPO and SOP permutations currently don't have patterns stored.
   // with them.

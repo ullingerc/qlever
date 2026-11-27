@@ -1929,12 +1929,17 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCount) {
   // `xyScan`), the child of the `GroupBy` operation is not even an `IndexScan`.
   // Why is that?.
 
-  // Group by subject.
+  // Group by subject, also lazily.
   auto getId = makeGetId(qec->getIndex());
   {
     auto groupBy = GroupByImpl{qec, variablesOnlyX, aliasesCountX, xyScan};
     ASSERT_THAT(groupBy.computeGroupByObjectWithCount(),
                 optionalHasTable({{getId("<x>"), I(4)}, {getId("<z>"), I(1)}}));
+    auto lazyResult = groupBy.computeResultOnlyForTesting(true);
+    EXPECT_FALSE(lazyResult.isFullyMaterialized());
+    EXPECT_THAT(
+        aggregateTables(lazyResult.idTables(), 2).first,
+        matchesIdTableFromVector({{getId("<x>"), I(4)}, {getId("<z>"), I(1)}}));
   }
 
   // Group by object.
@@ -2173,9 +2178,9 @@ TEST(GroupByOptimizationsDeltaTriples,
               optionalHasTable({{getId("<x>"), I(3)}}));
 }
 
-// Test that `computeGroupByForFullIndexScan` yields the same result as the
-// GROUP BY without this optimization, for blocks with many distinct subjects,
-// with delta triples, and with LIMIT and OFFSET.
+// Test that `computeGroupByForFullIndexScan` and its lazy variant yield the
+// same result as the GROUP BY without this optimization, for blocks with many
+// distinct subjects, with delta triples, and with LIMIT and OFFSET.
 TEST(GroupByOptimizationsDeltaTriples, fullIndexScanManyDistinctPerBlock) {
   // The subject `<s0>` has 12 triples, which fill blocks of their own. The
   // subjects `<s1>` to `<s20>` have one to three triples each, so most of their
@@ -2246,6 +2251,16 @@ TEST(GroupByOptimizationsDeltaTriples, fullIndexScanManyDistinctPerBlock) {
     auto result = makeGroupBy(limitOffset).computeGroupByForFullIndexScan();
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result.value(), expected);
+
+    // The lazy result has the same rows, also in chunks of a few rows.
+    auto groupBy = makeGroupBy(limitOffset);
+    auto lazyResult = groupBy.computeResultOnlyForTesting(true);
+    EXPECT_FALSE(lazyResult.isFullyMaterialized());
+    EXPECT_EQ(aggregateTables(lazyResult.idTables(), 2).first, expected);
+    auto chunked = groupBy.concatenateChunks(
+        groupBy.computeGroupByForFullIndexScanLazily(1));
+    ASSERT_TRUE(chunked.has_value());
+    EXPECT_EQ(chunked.value(), expected);
   }
 }
 

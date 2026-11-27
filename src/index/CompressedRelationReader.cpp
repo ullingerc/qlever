@@ -710,22 +710,21 @@ bool CompressedRelationReader::contentsAreKnownFromMetadata(
 }
 
 // ____________________________________________________________________________
-IdTable CompressedRelationReader::getDistinctColIdsAndCounts(
+CompressedRelationReader::IdTableGeneratorInputRange
+CompressedRelationReader::getDistinctColIdsAndCounts(
     ColumnIndex columnIndex, const ScanSpecAndBlocks& scanSpecAndBlocks,
     const CancellationHandle& cancellationHandle,
     const LocatedTriplesPerBlock& locatedTriplesPerBlock,
-    qlever::Executor executor, const LimitOffsetClause& limitOffset) const {
+    qlever::Executor executor, const LimitOffsetClause& limitOffset,
+    size_t minChunkSize) const {
   AD_CORRECTNESS_CHECK(columnIndex <= 1, "Only column 0 and 1 are supported");
   const auto& scanSpec = scanSpecAndBlocks.scanSpec_;
   AD_CORRECTNESS_CHECK(scanSpec.firstFreeColIndex() == columnIndex);
-  // The result has two columns: one for the distinct `Id`s and one for their
-  // counts.
-  IdTableStatic<2> table(allocator_);
 
   // For LIMIT 0 we need to abort early for correctness (and its also more
   // efficient).
   if (limitOffset.limitOrDefault() == 0) {
-    return std::move(table).toDynamic();
+    return IdTableGeneratorInputRange{};
   }
 
   // Get the `colId` and the count of each block from its metadata if its
@@ -775,79 +774,147 @@ IdTable CompressedRelationReader::getDistinctColIdsAndCounts(
         }
         return runs;
       });
+  using RunsView = typename decltype(runsOfBlocks)::element_type;
 
-  // Append a run of `count` rows with the given `colId` to the result. If the
-  // last row of the result has the same `colId`, add the `count` to it instead
-  // (a run can continue in the next block).
-  auto appendRun = [&table](Id colId, int64_t count) {
-    size_t numRows = table.numRows();
-    if (numRows > 0 && isSameId(table(numRows - 1, 0), colId)) {
-      table(numRows - 1, 1) =
-          Id::makeFromInt(table(numRows - 1, 1).getInt() + count);
-    } else {
-      table.push_back({colId, Id::makeFromInt(count)});
+  // Merge the counts from the metadata with the runs of the blocks that were
+  // read, and yield the merged runs in chunks, with the `limitOffset` applied.
+  struct Generator : ad_utility::InputRangeFromGet<IdTable, LazyScanMetadata> {
+    std::unique_ptr<RunsView> runsOfBlocks_;
+    std::vector<std::pair<Id, size_t>> countsFromMetadata_;
+    size_t nextFromMetadata_ = 0;
+    CancellationHandle cancellationHandle_;
+    bool applyLimitOffset_;
+    uint64_t remainingOffset_;
+    uint64_t remainingLimit_;
+    size_t minChunkSize_;
+    Allocator allocator_;
+    // The runs that have been merged, but not yet yielded.
+    IdTableStatic<2> table_{allocator_};
+    bool done_ = false;
+
+    Generator(std::unique_ptr<RunsView> runsOfBlocks,
+              std::vector<std::pair<Id, size_t>> countsFromMetadata,
+              CancellationHandle cancellationHandle,
+              const LimitOffsetClause& limitOffset, size_t minChunkSize,
+              Allocator allocator)
+        : runsOfBlocks_{std::move(runsOfBlocks)},
+          countsFromMetadata_{std::move(countsFromMetadata)},
+          cancellationHandle_{std::move(cancellationHandle)},
+          applyLimitOffset_{!limitOffset.isUnconstrained()},
+          remainingOffset_{limitOffset._offset},
+          remainingLimit_{limitOffset.limitOrDefault()},
+          minChunkSize_{minChunkSize},
+          allocator_{std::move(allocator)} {}
+
+    // Append a run of `count` rows with the given `colId`. If the last row of
+    // the `table_` has the same `colId`, add the `count` to it instead (a run
+    // can continue in the next block).
+    void appendRun(Id colId, int64_t count) {
+      size_t numRows = table_.numRows();
+      if (numRows > 0 && isSameId(table_(numRows - 1, 0), colId)) {
+        table_(numRows - 1, 1) =
+            Id::makeFromInt(table_(numRows - 1, 1).getInt() + count);
+      } else {
+        table_.push_back({colId, Id::makeFromInt(count)});
+      }
+    }
+
+    // Append the counts from the metadata in order up to (and including) the
+    // `bound` (all of them if it is `std::nullopt`).
+    void appendCountsFromMetadataUpTo(std::optional<Id> bound) {
+      for (; nextFromMetadata_ < countsFromMetadata_.size() &&
+             (!bound.has_value() ||
+              countsFromMetadata_[nextFromMetadata_].first <= bound.value());
+           ++nextFromMetadata_) {
+        const auto& [colId, count] = countsFromMetadata_[nextFromMetadata_];
+        appendRun(colId, static_cast<int64_t>(count));
+      }
+    }
+
+    // Remove the first `numRows` rows from the `table_` and return them, with
+    // the `limitOffset` applied to the rows of the scan that their counts stand
+    // for: drop the groups and reduce the counts of the rows before the OFFSET
+    // and after the LIMIT.
+    IdTable takeRows(size_t numRows) {
+      IdTableStatic<2> chunk = std::move(table_);
+      table_ = IdTableStatic<2>{allocator_};
+      for (size_t i = numRows; i < chunk.numRows(); ++i) {
+        table_.push_back(chunk[i]);
+      }
+      chunk.resize(numRows);
+      if (!applyLimitOffset_) {
+        return std::move(chunk).toDynamic();
+      }
+      auto counts = chunk.getColumn(1);
+      size_t firstRow = 0;
+      for (;
+           firstRow < numRows &&
+           static_cast<uint64_t>(counts[firstRow].getInt()) <= remainingOffset_;
+           ++firstRow) {
+        remainingOffset_ -= counts[firstRow].getInt();
+      }
+      if (firstRow < numRows) {
+        counts[firstRow] = Id::makeFromInt(
+            counts[firstRow].getInt() - static_cast<int64_t>(remainingOffset_));
+        remainingOffset_ = 0;
+      }
+      size_t endRow = firstRow;
+      for (; endRow < numRows && remainingLimit_ > 0; ++endRow) {
+        uint64_t count = std::min(
+            static_cast<uint64_t>(counts[endRow].getInt()), remainingLimit_);
+        remainingLimit_ -= count;
+        counts[endRow] = Id::makeFromInt(static_cast<int64_t>(count));
+      }
+      // Once the LIMIT is reached, no further blocks are read.
+      done_ = done_ || remainingLimit_ == 0;
+      chunk.erase(chunk.begin() + endRow, chunk.end());
+      chunk.erase(chunk.begin(), chunk.begin() + firstRow);
+      return std::move(chunk).toDynamic();
+    }
+
+    // Append the runs of all `colId`s in ascending order. Before each block
+    // that was read, append the counts from the metadata up to its first
+    // `colId`. Only the first run of a block can continue a previous run, the
+    // others are appended as a whole. Yield all rows but the last (which can
+    // still be continued) once there are at least `minChunkSize_` of them.
+    //
+    // NOTE: It suffices to append the counts from the metadata up to the
+    // first `colId` of a block that was read, because the blocks are sorted
+    // and only overlap in their first and last `colId`.
+    std::optional<IdTable> get() override {
+      while (!done_) {
+        auto runsAndStats = runsOfBlocks_->get();
+        cancellationHandle_->throwIfCancelled();
+        std::optional<IdTable> chunk;
+        if (!runsAndStats.has_value()) {
+          appendCountsFromMetadataUpTo(std::nullopt);
+          done_ = true;
+          chunk = takeRows(table_.numRows());
+        } else {
+          const auto& [runs, stats] = runsAndStats.value();
+          details().aggregate(stats);
+          if (!runs.has_value() || runs.value().empty()) {
+            continue;
+          }
+          Id firstColId = runs.value()(0, 0);
+          appendCountsFromMetadataUpTo(firstColId);
+          appendRun(firstColId, runs.value()(0, 1).getInt());
+          table_.insertAtEnd(runs.value(), 1);
+          if (table_.numRows() > minChunkSize_) {
+            chunk = takeRows(table_.numRows() - 1);
+          }
+        }
+        if (chunk.has_value() && !chunk.value().empty()) {
+          return chunk;
+        }
+      }
+      return std::nullopt;
     }
   };
 
-  // Append the counts from the metadata in order up to (and including) the
-  // `bound` (all of them if it is `std::nullopt`).
-  auto nextFromMetadata = countsFromMetadata.begin();
-  auto appendCountsFromMetadataUpTo = [&](std::optional<Id> bound) {
-    for (; nextFromMetadata != countsFromMetadata.end() &&
-           (!bound.has_value() || nextFromMetadata->first <= bound.value());
-         ++nextFromMetadata) {
-      appendRun(nextFromMetadata->first,
-                static_cast<int64_t>(nextFromMetadata->second));
-    }
-  };
-
-  // Append the runs of all `colId`s in ascending order, by merging the counts
-  // from the metadata with the runs of the blocks that were read. Only the
-  // first run of a block can continue a previous run, the others are appended
-  // as a whole.
-  //
-  // NOTE: Before each block that was read, it suffices to append the counts
-  // from the metadata up to its first `colId`, because the blocks are sorted
-  // and only overlap in their first and last `colId`.
-  while (auto runsAndStats = runsOfBlocks->get()) {
-    cancellationHandle->throwIfCancelled();
-    const auto& runs = runsAndStats.value().first;
-    if (!runs.has_value() || runs.value().empty()) {
-      continue;
-    }
-    Id firstColId = runs.value()(0, 0);
-    appendCountsFromMetadataUpTo(firstColId);
-    appendRun(firstColId, runs.value()(0, 1).getInt());
-    table.insertAtEnd(runs.value(), 1);
-  }
-  appendCountsFromMetadataUpTo(std::nullopt);
-
-  // Apply the `limitOffset` to the rows of the scan that the counts stand for:
-  // drop the groups and reduce the counts of the rows before the OFFSET and
-  // after the LIMIT.
-  if (limitOffset.isUnconstrained()) {
-    return std::move(table).toDynamic();
-  }
-  auto counts = table.getColumn(1);
-  uint64_t remainingOffset = limitOffset._offset;
-  size_t firstRow = 0;
-  for (; firstRow < table.numRows() &&
-         static_cast<uint64_t>(counts[firstRow].getInt()) <= remainingOffset;
-       ++firstRow) {
-    remainingOffset -= counts[firstRow].getInt();
-  }
-  uint64_t remainingLimit = limitOffset.limitOrDefault();
-  size_t endRow = firstRow;
-  for (; endRow < table.numRows() && remainingLimit > 0; ++endRow) {
-    uint64_t count = static_cast<uint64_t>(counts[endRow].getInt()) -
-                     (endRow == firstRow ? remainingOffset : 0);
-    count = std::min(count, remainingLimit);
-    remainingLimit -= count;
-    counts[endRow] = Id::makeFromInt(static_cast<int64_t>(count));
-  }
-  table.erase(table.begin() + endRow, table.end());
-  table.erase(table.begin(), table.begin() + firstRow);
-  return std::move(table).toDynamic();
+  return IdTableGeneratorInputRange{
+      Generator{std::move(runsOfBlocks), std::move(countsFromMetadata),
+                cancellationHandle, limitOffset, minChunkSize, allocator_}};
 }
 
 // _____________________________________________________________________________

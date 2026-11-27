@@ -481,17 +481,21 @@ class CompressedRelationReader {
   // Determine the distinct values and their counts for the column at
   // `columnIndex` (must be 0 or 1, and the first column that the `scanSpec`
   // doesn't fix). Used for GROUP BY optimizations. The `limitOffset` applies
-  // to the rows of the scan, not to the result.
+  // to the rows of the scan, not to the result. The result is yielded in
+  // chunks of at least `minChunkSize` rows before the `limitOffset` is applied
+  // to them, only the last chunk can be smaller (with the default, the whole
+  // result is a single chunk).
   //
   // NOTE: The counts of the blocks whose contents are known from their
   // metadata (see `contentsAreKnownFromMetadata`) are taken from there. The
   // other blocks are read, decompressed, and counted on the `executor` (see
-  // `lazyScan`), so this function must not be called from one of its threads.
-  IdTable getDistinctColIdsAndCounts(
+  // `lazyScan`), so the result must not be consumed on one of its threads.
+  IdTableGeneratorInputRange getDistinctColIdsAndCounts(
       ColumnIndex columnIndex, const ScanSpecAndBlocks& scanSpecAndBlocks,
       const CancellationHandle& cancellationHandle,
       const LocatedTriplesPerBlock& locatedTriplesPerBlock,
-      qlever::Executor executor, const LimitOffsetClause& limitOffset) const;
+      qlever::Executor executor, const LimitOffsetClause& limitOffset,
+      size_t minChunkSize = std::numeric_limits<size_t>::max()) const;
 
   std::optional<CompressedRelationMetadata> getMetadataForSmallRelation(
       const ScanSpecAndBlocks& scanSpecAndBlocks, Id col0Id,
