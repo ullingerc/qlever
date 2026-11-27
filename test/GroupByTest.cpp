@@ -1900,14 +1900,15 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCount) {
 
   // The index scan must have exactly two variables, the IRI must be in the
   // vocabulary, there must be exactly one GROUP BY variable, and there must be
-  // exactly one alias that is a non-DISTINCT count.
+  // no alias or exactly one alias that is a non-DISTINCT count.
   ASSERT_TRUE(isSuited(variablesOnlyX, aliasesCountX, xyScan, true));
   ASSERT_TRUE(isSuited(variablesOnlyX, aliasesCountX, xyScan, false));
+  ASSERT_TRUE(isSuited(variablesOnlyX, emptyAliases, xyScan, true));
+  ASSERT_TRUE(isSuited(variablesOnlyX, emptyAliases, xyScan, false));
   ASSERT_FALSE(isSuited(variablesOnlyX, aliasesCountX, xScan));
   ASSERT_FALSE(isSuited(variablesOnlyX, aliasesCountX, xyzScanSortedByX));
   ASSERT_FALSE(isSuited(variablesOnlyX, aliasesCountX, xyScanIriNotInVocab));
   ASSERT_FALSE(isSuited(emptyVariables, aliasesCountX, xyScan));
-  ASSERT_FALSE(isSuited(variablesOnlyX, emptyAliases, xyScan));
   ASSERT_FALSE(isSuited(variablesOnlyX, aliasesXAsV, xyScan));
   ASSERT_FALSE(isSuited(variablesOnlyX, aliasesCountDistinctX, xyScan));
   ASSERT_FALSE(isSuited(variablesOnlyX, aliasesCountXTwice, xyScan));
@@ -1935,6 +1936,13 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCount) {
     auto groupBy = GroupByImpl{qec, variablesOnlyX, aliasesCountX, xyScan};
     ASSERT_THAT(groupBy.computeGroupByObjectWithCount(),
                 optionalHasTable({{getId("<x>"), I(4)}, {getId("<z>"), I(1)}}));
+  }
+
+  // Group by subject without a COUNT.
+  {
+    auto groupBy = GroupByImpl{qec, variablesOnlyX, emptyAliases, xyScan};
+    ASSERT_THAT(groupBy.computeGroupByObjectWithCount(),
+                optionalHasTable({{getId("<x>")}, {getId("<z>")}}));
   }
 
   // Group by object.
