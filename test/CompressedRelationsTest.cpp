@@ -1771,10 +1771,13 @@ TEST(CompressedRelationReader, getDistinctColIdsAndCountsWithGraphFilter) {
                         makeLocalVocab(),
                         ScanSpecification::GraphFilter::Whitelist({V(10)})},
       getBlockMetadataRangesfromVec(blocks)};
-  auto result = reader->getDistinctColIdsAndCounts(
-      0, scanSpecAndBlocks,
-      std::make_shared<ad_utility::CancellationHandle<>>(), locatedTriples,
-      executor(), {});
+  IdTable result{2, ad_utility::makeUnlimitedAllocator<Id>()};
+  for (const IdTable& chunk : reader->getDistinctColIdsAndCounts(
+           0, scanSpecAndBlocks,
+           std::make_shared<ad_utility::CancellationHandle<>>(), locatedTriples,
+           executor(), {})) {
+    result.insertAtEnd(chunk);
+  }
   EXPECT_EQ(result, makeIdTableFromVector({{V(1), I(2)},
                                            {V(2), I(2)},
                                            {V(3), I(2)},
