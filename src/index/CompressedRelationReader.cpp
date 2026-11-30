@@ -17,7 +17,9 @@
 
 #include <algorithm>
 #include <numeric>
+#include <range/v3/view/chunk_by.hpp>
 
+#include "backports/functional.h"
 #include "engine/idTable/IdColumnByteIO.h"
 #include "global/RuntimeParameters.h"
 #include "index/DistinctCol0Ids.h"
@@ -215,8 +217,8 @@ auto CompressedRelationReader::readBlocksConcurrently(
                     cancellationHandle, &locatedTriplesPerBlock,
                     blocks = std::move(relevantBlockMetadata),
                     transform = std::move(transform)](size_t i) {
-    using Result = std::optional<
-        std::invoke_result_t<const Transform&, DecompressedBlock>>;
+    using Result = std::optional<std::decay_t<
+        std::invoke_result_t<const Transform&, DecompressedBlock>>>;
     cancellationHandle->throwIfCancelled();
     LazyScanMetadata stats;
     const auto& blockMetadata = blocks.at(i);
@@ -269,7 +271,7 @@ CompressedRelationReader::lazyScan(
   auto blocks = readBlocksConcurrently(
       scanSpec, std::move(relevantBlockMetadata), additionalColumns,
       cancellationHandle, locatedTriplesPerBlock, std::move(executor),
-      std::move(columnSubset), [](DecompressedBlock block) { return block; });
+      std::move(columnSubset), ql::identity{});
   using BlocksView = typename decltype(blocks)::element_type;
 
   // Yield the blocks in order, apply the `limitOffset`, and keep track of the
@@ -721,7 +723,7 @@ CompressedRelationReader::getDistinctColIdsAndCounts(
   const auto& scanSpec = scanSpecAndBlocks.scanSpec_;
   AD_CORRECTNESS_CHECK(scanSpec.firstFreeColIndex() == columnIndex);
 
-  // For LIMIT 0 we need to abort early for correctness (and its also more
+  // For LIMIT 0 we need to abort early for correctness (and it is also more
   // efficient).
   if (limitOffset.limitOrDefault() == 0) {
     return IdTableGeneratorInputRange{};
@@ -733,7 +735,7 @@ CompressedRelationReader::getDistinctColIdsAndCounts(
   // the blocks that yield at least the rows up to the end of the LIMIT.
   std::vector<std::pair<Id, size_t>> countsFromMetadata;
   std::vector<CompressedBlockMetadata> blocksToRead;
-  uint64_t numRowsNeeded =
+  const uint64_t numRowsNeeded =
       limitOffset.upperBound(std::numeric_limits<uint64_t>::max());
   uint64_t numRowsLowerBound = 0;
   for (const auto& block : scanSpecAndBlocks.getBlockMetadataView()) {
@@ -762,15 +764,10 @@ CompressedRelationReader::getDistinctColIdsAndCounts(
       locatedTriplesPerBlock, std::move(executor), ColumnIndices{0},
       [this](const DecompressedBlock& block) {
         IdTableStatic<2> runs(allocator_);
-        const auto& colIds = block.getColumn(0);
-        for (size_t begin = 0; begin < colIds.size();) {
-          size_t end = begin + 1;
-          while (end < colIds.size() && isSameId(colIds[end], colIds[begin])) {
-            ++end;
-          }
-          runs.push_back({colIds[begin],
-                          Id::makeFromInt(static_cast<int64_t>(end - begin))});
-          begin = end;
+        for (auto run :
+             ::ranges::views::chunk_by(block.getColumn(0), isSameId)) {
+          runs.push_back({run.front(), Id::makeFromInt(static_cast<int64_t>(
+                                           ::ranges::distance(run)))});
         }
         return runs;
       });
@@ -784,8 +781,10 @@ CompressedRelationReader::getDistinctColIdsAndCounts(
     size_t nextFromMetadata_ = 0;
     CancellationHandle cancellationHandle_;
     bool applyLimitOffset_;
-    uint64_t remainingOffset_;
-    uint64_t remainingLimit_;
+    uint64_t offset_;
+    uint64_t numRowsNeeded_;
+    // The first row of the scan that the next group stands for.
+    uint64_t groupBegin_ = 0;
     size_t minChunkSize_;
     Allocator allocator_;
     // The runs that have been merged, but not yet yielded.
@@ -801,8 +800,9 @@ CompressedRelationReader::getDistinctColIdsAndCounts(
           countsFromMetadata_{std::move(countsFromMetadata)},
           cancellationHandle_{std::move(cancellationHandle)},
           applyLimitOffset_{!limitOffset.isUnconstrained()},
-          remainingOffset_{limitOffset._offset},
-          remainingLimit_{limitOffset.limitOrDefault()},
+          offset_{limitOffset._offset},
+          numRowsNeeded_{
+              limitOffset.upperBound(std::numeric_limits<uint64_t>::max())},
           minChunkSize_{minChunkSize},
           allocator_{std::move(allocator)} {}
 
@@ -833,8 +833,9 @@ CompressedRelationReader::getDistinctColIdsAndCounts(
 
     // Remove the first `numRows` rows from the `table_` and return them, with
     // the `limitOffset` applied to the rows of the scan that their counts stand
-    // for: drop the groups and reduce the counts of the rows before the OFFSET
-    // and after the LIMIT.
+    // for. Each group stands for the rows [groupBegin_, groupEnd) of the scan.
+    // Keep the groups that intersect the rows [offset_, numRowsNeeded_) of the
+    // `limitOffset`, with the size of that intersection as their count.
     IdTable takeRows(size_t numRows) {
       IdTableStatic<2> chunk = std::move(table_);
       table_ = IdTableStatic<2>{allocator_};
@@ -847,26 +848,21 @@ CompressedRelationReader::getDistinctColIdsAndCounts(
       }
       auto counts = chunk.getColumn(1);
       size_t firstRow = 0;
-      for (;
-           firstRow < numRows &&
-           static_cast<uint64_t>(counts[firstRow].getInt()) <= remainingOffset_;
-           ++firstRow) {
-        remainingOffset_ -= counts[firstRow].getInt();
-      }
-      if (firstRow < numRows) {
-        counts[firstRow] = Id::makeFromInt(
-            counts[firstRow].getInt() - static_cast<int64_t>(remainingOffset_));
-        remainingOffset_ = 0;
-      }
-      size_t endRow = firstRow;
-      for (; endRow < numRows && remainingLimit_ > 0; ++endRow) {
-        uint64_t count = std::min(
-            static_cast<uint64_t>(counts[endRow].getInt()), remainingLimit_);
-        remainingLimit_ -= count;
-        counts[endRow] = Id::makeFromInt(static_cast<int64_t>(count));
+      size_t endRow = 0;
+      for (; endRow < numRows && groupBegin_ < numRowsNeeded_; ++endRow) {
+        uint64_t groupEnd =
+            groupBegin_ + static_cast<uint64_t>(counts[endRow].getInt());
+        if (groupEnd <= offset_) {
+          firstRow = endRow + 1;
+        } else {
+          counts[endRow] = Id::makeFromInt(
+              static_cast<int64_t>(std::min(groupEnd, numRowsNeeded_) -
+                                   std::max(groupBegin_, offset_)));
+        }
+        groupBegin_ = groupEnd;
       }
       // Once the LIMIT is reached, no further blocks are read.
-      done_ = done_ || remainingLimit_ == 0;
+      done_ = done_ || groupBegin_ >= numRowsNeeded_;
       chunk.erase(chunk.begin() + endRow, chunk.end());
       chunk.erase(chunk.begin(), chunk.begin() + firstRow);
       return std::move(chunk).toDynamic();
