@@ -1007,14 +1007,16 @@ std::optional<IdTable> GroupByImpl::computeGroupByObjectWithCount() const {
       "GROUP BY variable, this is a bug in the query planner",
       permutedTriple[1]->toString(), groupByVariable.name());
 
-  // There must be exactly one alias, which is a non-distinct count of one of
-  // the two variables of the index scan.
-  auto countedVariable = getVariableForNonDistinctCountOfSingleAlias();
-  bool countedVariableIsOneOfIndexScanVariables =
-      countedVariable == *(permutedTriple[1]) ||
-      countedVariable == *(permutedTriple[2]);
-  if (!countedVariableIsOneOfIndexScanVariables) {
-    return std::nullopt;
+  // There must be no alias, or exactly one alias, which is a non-distinct count
+  // of one of the two variables of the index scan.
+  if (!_aliases.empty()) {
+    auto countedVariable = getVariableForNonDistinctCountOfSingleAlias();
+    bool countedVariableIsOneOfIndexScanVariables =
+        countedVariable == *(permutedTriple[1]) ||
+        countedVariable == *(permutedTriple[2]);
+    if (!countedVariableIsOneOfIndexScanVariables) {
+      return std::nullopt;
+    }
   }
 
   // Compute the result and update the runtime information (we don't actually
@@ -1029,6 +1031,10 @@ std::optional<IdTable> GroupByImpl::computeGroupByObjectWithCount() const {
 
   indexScan->updateRuntimeInformationWhenOptimizedOut({});
 
+  // Without an alias, the result consists of the distinct values only.
+  if (_aliases.empty()) {
+    result.setColumnSubset(std::array{ColumnIndex{0}});
+  }
   return result;
 }
 

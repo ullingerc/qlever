@@ -227,7 +227,8 @@ class GroupByImpl : public Operation {
   //
   // NOTE: This is exactly what we need for a context-sensitive object AC query
   // without connected triples. The GROUP BY variable can also be omitted in
-  // the SELECT clause.
+  // the SELECT clause, and the COUNT can be omitted, too (then the result
+  // consists of the distinct values of `?y` only).
   std::optional<IdTable> computeGroupByObjectWithCount() const;
 
   // Check if the query represented by this GROUP BY is of the following form:
