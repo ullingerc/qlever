@@ -188,7 +188,8 @@ class Permutation {
       const CancellationHandle& cancellationHandle,
       const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
       const LimitOffsetClause& limitOffset = {},
-      std::optional<ColumnIndices> columnSubset = std::nullopt) const;
+      std::optional<ColumnIndices> columnSubset = std::nullopt,
+      bool removeDuplicateRows = false) const;
 
   // A lazy scan together with the independent `CompressedRelationReader` it
   // reads from. The `reader_` owns the file handle and allocator that `blocks_`
@@ -327,7 +328,8 @@ class Permutation {
       const CancellationHandle& cancellationHandle,
       const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
       const LimitOffsetClause& limitOffset,
-      std::optional<ColumnIndices> columnSubset) const;
+      std::optional<ColumnIndices> columnSubset,
+      bool removeDuplicateRows = false) const;
 
   // The base filename of the permutation without the suffix below
   std::string onDiskBase_;

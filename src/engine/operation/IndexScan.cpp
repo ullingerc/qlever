@@ -21,6 +21,7 @@
 #include "util/InputRangeUtils.h"
 #include "util/Iterators.h"
 #include "util/StringUtils.h"
+#include "util/Views.h"
 
 using std::string;
 using LazyScanMetadata = CompressedRelationReader::LazyScanMetadata;
@@ -724,7 +725,8 @@ Permutation::ScanSpecAndBlocks IndexScan::getScanSpecAndBlocks() const {
 
 // _____________________________________________________________________________
 CompressedRelationReader::IdTableGeneratorInputRange IndexScan::getLazyScan(
-    std::optional<std::vector<CompressedBlockMetadata>> blocks) const {
+    std::optional<std::vector<CompressedBlockMetadata>> blocks,
+    bool removeDuplicateRows) const {
   // If there is a LIMIT or OFFSET clause that constrains the scan
   // (which can happen with an explicit subquery), we cannot use the prefiltered
   // blocks, as we currently have no mechanism to include limits and offsets
@@ -734,7 +736,7 @@ CompressedRelationReader::IdTableGeneratorInputRange IndexScan::getLazyScan(
   auto lazyScanOfPermutation = permutation().lazyScan(
       scanSpecAndBlocks_, filteredBlocks, additionalColumns(),
       cancellationHandle(), locatedTriplesState(), executor(), getLimitOffset(),
-      getSubsetOfPermutationColumns());
+      getSubsetOfPermutationColumns(), removeDuplicateRows);
 
   return CompressedRelationReader::IdTableGeneratorInputRange{
       ad_utility::CachingTransformInputRange{
@@ -1088,10 +1090,10 @@ Result::LazyResult IndexScan::createPrefilteredJoinSide(
 
 // _____________________________________________________________________________
 Result::LazyResult IndexScan::chunkedIndexScanWithRuntimeInfo(
-    size_t numBlocksAll) {
+    size_t numBlocksAll, bool removeDuplicateRows) {
   using enum RuntimeInformation::SendPriority;
   auto scan = makeShared<CompressedRelationReader::IdTableGeneratorInputRange>(
-      getLazyScan());
+      getLazyScan(std::nullopt, removeDuplicateRows));
   scan->details().numBlocksAll_ = numBlocksAll;
   updateRuntimeInfoForLazyScan(scan->details(), Always);
   return Result::LazyResult{ad_utility::CachingTransformInputRange(
@@ -1100,6 +1102,18 @@ Result::LazyResult IndexScan::chunkedIndexScanWithRuntimeInfo(
         return Result::IdTableVocabPair{std::move(table),
                                         LocalVocab{allocator()}};
       })};
+}
+
+// _____________________________________________________________________________
+Result::LazyResult IndexScan::chunkedIndexScanWithoutDuplicatesInBlocks() {
+  // Mark the scan as completed once its result is consumed (or destroyed).
+  return Result::LazyResult{ad_utility::CallbackOnEndView{
+      chunkedIndexScanWithRuntimeInfo(scanSpecAndBlocks_.sizeBlockMetadata_,
+                                      true),
+      [this]() noexcept {
+        runtimeInfo().status_ =
+            RuntimeInformation::Status::lazilyMaterializedCompleted;
+      }}};
 }
 
 // _____________________________________________________________________________

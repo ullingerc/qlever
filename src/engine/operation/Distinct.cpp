@@ -12,6 +12,7 @@
 #include "engine/CallFixedSize.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
+#include "engine/operation/IndexScan.h"
 
 using std::endl;
 using std::string;
@@ -104,12 +105,38 @@ Result::LazyResult Distinct::lazyDistinct(Result::LazyResult input,
 
 // _____________________________________________________________________________
 Result Distinct::computeResult(bool requestLaziness) {
+  size_t width = subtree_->getResultWidth();
+  auto makeResult = [&](Result::LazyResult input) -> Result {
+    auto generator =
+        ad_utility::callFixedSizeVi(width, [&, self = this](auto width) {
+          return self->lazyDistinct<width>(std::move(input), !requestLaziness);
+        });
+    return requestLaziness
+               ? Result{std::move(generator), resultSortedOn()}
+               : Result{ad_utility::getSingleElement(std::move(generator)),
+                        resultSortedOn()};
+  };
+
+  // If the subtree is an `IndexScan` without LIMIT and OFFSET, and all its
+  // columns are compared, let the scan remove the duplicate rows within each
+  // block, while the blocks are read concurrently. Then only the duplicates
+  // across the blocks are left.
+  //
+  // NOTE: The `keepIndices_` contain no duplicates, so they are all columns iff
+  // their number is the width. The scan is sorted by them (see the
+  // constructor), so equal rows are adjacent in the scan and within a block.
+  auto indexScan =
+      std::dynamic_pointer_cast<IndexScan>(subtree_->getRootOperation());
+  if (indexScan && keepIndices_.size() == width &&
+      indexScan->getLimitOffset().isUnconstrained()) {
+    return makeResult(indexScan->chunkedIndexScanWithoutDuplicatesInBlocks());
+  }
+
   AD_LOG_DEBUG << "Getting sub-result for distinct result computation..."
                << endl;
   std::shared_ptr<const Result> subRes = subtree_->getResult(true);
 
   AD_LOG_DEBUG << "Distinct result computation..." << endl;
-  size_t width = subtree_->getResultWidth();
   if (subRes->isFullyMaterialized()) {
     IdTable idTable =
         ad_utility::callFixedSizeVi(width, [&, self = this](auto width) {
@@ -120,14 +147,7 @@ Result Distinct::computeResult(bool requestLaziness) {
             subRes->getSharedLocalVocab()};
   }
 
-  auto generator =
-      ad_utility::callFixedSizeVi(width, [&, self = this](auto width) {
-        return self->lazyDistinct<width>(subRes->idTables(), !requestLaziness);
-      });
-  return requestLaziness
-             ? Result{std::move(generator), resultSortedOn()}
-             : Result{ad_utility::getSingleElement(std::move(generator)),
-                      resultSortedOn()};
+  return makeResult(subRes->idTables());
 }
 
 // _____________________________________________________________________________

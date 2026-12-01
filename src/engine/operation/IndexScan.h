@@ -207,6 +207,13 @@ class IndexScan final : public Operation {
   static std::shared_ptr<IndexScan> getIfSupportsPrefilteredJoin(
       const QueryExecutionTree& tree);
 
+  // Lazily yield the result in blocks without the duplicate rows within each
+  // block, and keep the runtime info up to date. The duplicates are removed
+  // while the blocks are read concurrently, so that a `Distinct` on top only
+  // has to remove the duplicates across the blocks. The scan must not have a
+  // LIMIT or OFFSET.
+  Result::LazyResult chunkedIndexScanWithoutDuplicatesInBlocks();
+
  private:
   // Implementation detail that allows to consume a lazy range from two other
   // cooperating ranges. Needs to be forward declared as it is used by
@@ -226,8 +233,9 @@ class IndexScan final : public Operation {
 
   // Like `chunkedIndexScan`, but keep the runtime info up to date while the
   // result is consumed. `numBlocksAll` is the total number of blocks of the
-  // scan.
-  Result::LazyResult chunkedIndexScanWithRuntimeInfo(size_t numBlocksAll);
+  // scan. For `removeDuplicateRows`, see `CompressedRelationReader::lazyScan`.
+  Result::LazyResult chunkedIndexScanWithRuntimeInfo(
+      size_t numBlocksAll, bool removeDuplicateRows = false);
 
   // TODO<joka921> Make the `getSizeEstimateBeforeLimit()` function `const` for
   // ALL the `Operations`.
@@ -375,8 +383,8 @@ class IndexScan final : public Operation {
   // Helper functions for the public `getLazyScanFor...` methods and
   // `chunkedIndexScan` (see above).
   CompressedRelationReader::IdTableGeneratorInputRange getLazyScan(
-      std::optional<std::vector<CompressedBlockMetadata>> blocks =
-          std::nullopt) const;
+      std::optional<std::vector<CompressedBlockMetadata>> blocks = std::nullopt,
+      bool removeDuplicateRows = false) const;
   std::optional<Permutation::MetadataAndBlocks> getMetadataForScan() const;
 
   // Return the columns of the "full" result (without any columns stripped) that

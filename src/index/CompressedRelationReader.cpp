@@ -261,8 +261,9 @@ CompressedRelationReader::lazyScan(
     ColumnIndices additionalColumns, CancellationHandle cancellationHandle,
     const LocatedTriplesPerBlock& locatedTriplesPerBlock,
     qlever::Executor executor, const LimitOffsetClause& limitOffset,
-    std::optional<ColumnIndices> columnSubset) const {
+    std::optional<ColumnIndices> columnSubset, bool removeDuplicateRows) const {
   AD_CONTRACT_CHECK(cancellationHandle);
+  AD_CONTRACT_CHECK(!removeDuplicateRows || limitOffset.isUnconstrained());
 
   if (relevantBlockMetadata.empty()) {
     return IdTableGeneratorInputRange{};
@@ -271,7 +272,13 @@ CompressedRelationReader::lazyScan(
   auto blocks = readBlocksConcurrently(
       scanSpec, std::move(relevantBlockMetadata), additionalColumns,
       cancellationHandle, locatedTriplesPerBlock, std::move(executor),
-      std::move(columnSubset), ql::identity{});
+      std::move(columnSubset), [removeDuplicateRows](DecompressedBlock block) {
+        // The rows of a block are sorted, so equal rows are adjacent.
+        if (removeDuplicateRows) {
+          block.erase(std::unique(block.begin(), block.end()), block.end());
+        }
+        return block;
+      });
   using BlocksView = typename decltype(blocks)::element_type;
 
   // Yield the blocks in order, apply the `limitOffset`, and keep track of the

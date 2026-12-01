@@ -351,14 +351,18 @@ class CompressedRelationReader {
   // the consumer (see `lazy-index-scan-num-blocks-in-flight` for how many). The
   // returned generator must therefore not be consumed from a thread of the
   // `executor`, and the `executor` as well as this reader and the
-  // `locatedTriplesPerBlock` must outlive it.
+  // `locatedTriplesPerBlock` must outlive it. If `removeDuplicateRows` is true,
+  // the duplicate rows within each block are removed on the `executor` as well
+  // (then the `limitOffset` must be unconstrained, because it would apply to
+  // the remaining rows).
   CompressedRelationReader::IdTableGeneratorInputRange lazyScan(
       const ScanSpecification& scanSpec,
       std::vector<CompressedBlockMetadata> relevantBlockMetadata,
       ColumnIndices additionalColumns, CancellationHandle cancellationHandle,
       const LocatedTriplesPerBlock& locatedTriplesPerBlock,
       qlever::Executor executor, const LimitOffsetClause& limitOffset = {},
-      std::optional<ColumnIndices> columnSubset = std::nullopt) const;
+      std::optional<ColumnIndices> columnSubset = std::nullopt,
+      bool removeDuplicateRows = false) const;
 
   // Retrieve all triples in the given block, ignoring updates. This is used in
   // `DeltaTriples::vacuum` to determine update triples that have no effect and

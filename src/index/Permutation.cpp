@@ -258,11 +258,11 @@ CompressedRelationReader::IdTableGeneratorInputRange Permutation::lazyScan(
     const CancellationHandle& cancellationHandle,
     const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
     const LimitOffsetClause& limitOffset,
-    std::optional<ColumnIndices> columnSubset) const {
+    std::optional<ColumnIndices> columnSubset, bool removeDuplicateRows) const {
   return lazyScanImpl(reader(), scanSpecAndBlocks, std::move(optBlocks),
                       additionalColumns, cancellationHandle,
                       locatedTriplesState, std::move(executor), limitOffset,
-                      std::move(columnSubset));
+                      std::move(columnSubset), removeDuplicateRows);
 }
 
 // _____________________________________________________________________________
@@ -274,7 +274,7 @@ CompressedRelationReader::IdTableGeneratorInputRange Permutation::lazyScanImpl(
     const CancellationHandle& cancellationHandle,
     const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
     const LimitOffsetClause& limitOffset,
-    std::optional<ColumnIndices> columnSubset) const {
+    std::optional<ColumnIndices> columnSubset, bool removeDuplicateRows) const {
   ColumnIndices columns{additionalColumns.begin(), additionalColumns.end()};
   if (!optBlocks.has_value()) {
     optBlocks = CompressedRelationReader::convertBlockMetadataRangesToVector(
@@ -284,7 +284,7 @@ CompressedRelationReader::IdTableGeneratorInputRange Permutation::lazyScanImpl(
       scanSpecAndBlocks.scanSpec_, std::move(optBlocks.value()),
       std::move(columns), cancellationHandle,
       getLocatedTriplesForPermutation(locatedTriplesState), std::move(executor),
-      limitOffset, std::move(columnSubset));
+      limitOffset, std::move(columnSubset), removeDuplicateRows);
 }
 
 // _____________________________________________________________________________

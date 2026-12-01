@@ -8,7 +8,9 @@
 #include "../util/IndexTestHelpers.h"
 #include "../util/LocalVocabTestHelpers.h"
 #include "../util/OperationTestHelpers.h"
+#include "../util/TripleComponentTestHelpers.h"
 #include "engine/operation/Distinct.h"
+#include "engine/operation/IndexScan.h"
 #include "engine/operation/NeutralElementOperation.h"
 #include "engine/operation/StripColumns.h"
 
@@ -228,6 +230,47 @@ TEST(Distinct, lazyWithLazyInputs) {
           m(makeIdTableFromVector(
               {{6, 7, 0, 6}, {2, 7, 1, 5}, {3, 7, 2, 4}, {1, 7, 3, 1}})),
           m(makeIdTableFromVector({{6, 7, 4, 6}}))));
+}
+
+// Test a `Distinct` that compares all columns of an `IndexScan`, which removes
+// the duplicate rows within each block while reading the blocks.
+TEST(Distinct, indexScanWithoutDuplicatesInBlocks) {
+  // The subjects of `<p>` with 3, 1, and 2 objects, in blocks of 2 rows, so the
+  // rows of `<a>` span two blocks. The `Distinct` is on the subjects only.
+  auto qec = ad_utility::testing::getQec(
+      "<a> <p> <x> . <a> <p> <y> . <a> <p> <z> . <b> <p> <x> . "
+      "<c> <p> <x> . <c> <p> <y> .");
+  auto iri = ad_utility::testing::iri;
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::Enum::PSO,
+      SparqlTripleSimple{V{"?s"}, iri("<p>"), V{"?o"}});
+  auto subjects =
+      QueryExecutionTree::makeTreeWithStrippedColumns(scan, {V{"?s"}});
+  Distinct distinct{qec, subjects, colIndices({0})};
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+  auto expected =
+      makeIdTableFromVector({{getId("<a>")}, {getId("<b>")}, {getId("<c>")}});
+
+  // Each subject once, both for a materialized and for a lazy result.
+  qec->getQueryTreeCache().clearAll();
+  EXPECT_EQ(distinct.getResult(false, ComputationMode::FULLY_MATERIALIZED)
+                ->idTableView(),
+            expected);
+  qec->getQueryTreeCache().clearAll();
+  IdTable lazyResult{1, makeAllocator()};
+  for (const IdTable& table :
+       toVector(distinct.getResult(false, ComputationMode::LAZY_IF_SUPPORTED)
+                    ->idTables())) {
+    lazyResult.insertAtEnd(table);
+  }
+  EXPECT_EQ(lazyResult, expected);
+
+  // The scan yields fewer than its 6 rows (at least one block has only rows of
+  // `<a>`), and is completed.
+  const auto& scanInfo = subjects->getRootOperation()->runtimeInfo();
+  EXPECT_LT(scanInfo.numRows_, 6);
+  EXPECT_EQ(scanInfo.status_,
+            RuntimeInformation::Status::lazilyMaterializedCompleted);
 }
 
 // _____________________________________________________________________________
