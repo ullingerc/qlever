@@ -895,6 +895,22 @@ TEST(QueryPlanner, DistinctIsPushedDown) {
           scan("?x", "<b>", "<c>")));
 }
 
+// Test that the root query strips the columns that are neither selected nor
+// used by the ORDER BY before the `DISTINCT` (with `strip-columns` enabled).
+TEST(QueryPlanner, DistinctStripsUnusedColumns) {
+  auto scan = h::IndexScanFromStrings;
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::stripColumns_>(true);
+
+  // `?o` is not used after the `DISTINCT`, so the scan does not compute it.
+  h::expect("SELECT DISTINCT ?s { ?s <p> ?o }",
+            h::Distinct({0}, scan("?s", "<p>", "?o", {}, {}, {}, {}, 1)));
+
+  // `?o` is used by the ORDER BY, so it is kept.
+  h::expect("SELECT DISTINCT ?s { ?s <p> ?o } ORDER BY ?o",
+            h::hasVariables({"?s", "?o"}));
+}
+
 namespace {
 // A helper function to recreate the internal variables added by the query
 // planner for transitive paths.

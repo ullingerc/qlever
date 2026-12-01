@@ -560,8 +560,9 @@ class QueryPlanner {
   SubtreePlanVec getGroupByRow(const ParsedQuery& pq,
                                const SubtreePlanMatrix& dpTab) const;
 
-  SubtreePlanVec getDistinctRow(const parsedQuery::SelectClause& selectClause,
-                                const SubtreePlanMatrix& dpTab) const;
+  SubtreePlanVec getDistinctRow(const ParsedQuery& pq,
+                                const SubtreePlanMatrix& dpTab,
+                                bool isSubquery) const;
 
   SubtreePlanVec getPatternTrickRow(
       ql::span<const Alias> aliases, const SubtreePlanMatrix& dpTab,

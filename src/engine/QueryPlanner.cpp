@@ -229,7 +229,7 @@ SubtreePlanVec QueryPlanner::createExecutionTrees(ParsedQuery& pq,
   if (pq.hasSelectClause()) {
     const auto& selectClause = pq.selectClause();
     if (selectClause.distinct_) {
-      plans.emplace_back(getDistinctRow(selectClause, plans));
+      plans.emplace_back(getDistinctRow(pq, plans, isSubquery));
       checkCancellation();
     }
   }
@@ -422,15 +422,38 @@ uint64_t QueryPlanner::getIdsOfOptionalJoinConditionFilters(
 }
 
 // _____________________________________________________________________________
-SubtreePlanVec QueryPlanner::getDistinctRow(
-    const p::SelectClause& selectClause, const SubtreePlanMatrix& dpTab) const {
+SubtreePlanVec QueryPlanner::getDistinctRow(const ParsedQuery& pq,
+                                            const SubtreePlanMatrix& dpTab,
+                                            bool isSubquery) const {
+  const auto& selectClause = pq.selectClause();
   const SubtreePlanVec& previous = dpTab[dpTab.size() - 1];
+
+  // Of the root query, only the selected variables and the variables of the
+  // ORDER BY are used after the DISTINCT. Strip the other columns, so that
+  // neither the DISTINCT nor its subtree has to compute them.
+  //
+  // NOTE: A subquery strips its columns after the DISTINCT (see
+  // `setSelectedVariables` in `visitSubquery`), because it also has to keep
+  // the internal graph variable.
+  std::optional<std::set<Variable>> variablesToKeep;
+  if (!isSubquery && getRuntimeParameter<&RuntimeParameters::stripColumns_>()) {
+    const auto& selected = selectClause.getSelectedVariables();
+    variablesToKeep.emplace(selected.begin(), selected.end());
+    for (const auto& orderKey : pq._orderBy) {
+      variablesToKeep->insert(orderKey.variable_);
+    }
+  }
+
   SubtreePlanVec added{allocator()};
   added.reserve(previous.size());
   for (const auto& parent : previous) {
+    auto qet = variablesToKeep.has_value()
+                   ? QueryExecutionTree::makeTreeWithStrippedColumns(
+                         parent._qet, variablesToKeep.value())
+                   : parent._qet;
     qlm::vector<ColumnIndex> keepIndices{allocator()};
     ad_utility::HashSet<ColumnIndex> indDone;
-    const auto& colMap = parent._qet->getVariableColumns();
+    const auto& colMap = qet->getVariableColumns();
     for (const auto& var : selectClause.getSelectedVariables()) {
       // There used to be a special treatment for `?ql_textscore_` variables
       // which was considered a bug.
@@ -442,8 +465,8 @@ SubtreePlanVec QueryPlanner::getDistinctRow(
         }
       }
     }
-    added.push_back(SubtreePlan{
-        QueryExecutionTree::createDistinctTree(parent._qet, keepIndices)});
+    added.push_back(
+        SubtreePlan{QueryExecutionTree::createDistinctTree(qet, keepIndices)});
   }
   return added;
 }
