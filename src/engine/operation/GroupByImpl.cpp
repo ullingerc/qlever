@@ -981,7 +981,8 @@ std::optional<IdTable> GroupByImpl::computeGroupByForSingleIndexScan() const {
 }
 
 // ____________________________________________________________________________
-std::optional<IdTable> GroupByImpl::computeGroupByObjectWithCount() const {
+std::optional<IdTable> GroupByImpl::computeGroupByForIndexScanWithTwoVariables()
+    const {
   // The child must be an `IndexScan` with exactly two variables.
   auto indexScan =
       std::dynamic_pointer_cast<IndexScan>(_subtree->getRootOperation());
@@ -1282,7 +1283,7 @@ std::optional<IdTable> GroupByImpl::computeOptimizedGroupByIfPossible() const {
   if (auto result = computeGroupByForJoinWithFullScan()) {
     return result;
   }
-  if (auto result = computeGroupByObjectWithCount()) {
+  if (auto result = computeGroupByForIndexScanWithTwoVariables()) {
     return result;
   }
   if (auto result = computeCountStar()) {

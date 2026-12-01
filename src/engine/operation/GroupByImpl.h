@@ -229,7 +229,7 @@ class GroupByImpl : public Operation {
   // without connected triples. The GROUP BY variable can also be omitted in
   // the SELECT clause, and the COUNT can be omitted, too (then the result
   // consists of the distinct values of `?y` only).
-  std::optional<IdTable> computeGroupByObjectWithCount() const;
+  std::optional<IdTable> computeGroupByForIndexScanWithTwoVariables() const;
 
   // Check if the query represented by this GROUP BY is of the following form:
   //

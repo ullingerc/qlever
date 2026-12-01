@@ -1881,7 +1881,7 @@ TEST_F(GroupByOptimizations,
 }
 
 // _____________________________________________________________________________
-TEST_F(GroupByOptimizations, computeGroupByObjectWithCount) {
+TEST_F(GroupByOptimizations, computeGroupByForIndexScanWithTwoVariables) {
   // Construct a GROUP BY operation from the given GROUP BY variables, aliases,
   // and index scan. Return `true` if and only if the optimization from
   // `computeGroupByForSingleIndexScan` is suited or this operation.
@@ -1895,7 +1895,8 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCount) {
                          bool callSpecializedMethod = true) {
     auto groupBy = GroupByImpl{qec, groupByVariables, aliases, indexScan};
     return callSpecializedMethod
-               ? groupBy.computeGroupByObjectWithCount().has_value()
+               ? groupBy.computeGroupByForIndexScanWithTwoVariables()
+                     .has_value()
                : groupBy.computeOptimizedGroupByIfPossible().has_value();
   };
 
@@ -1934,21 +1935,21 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCount) {
   auto getId = makeGetId(qec->getIndex());
   {
     auto groupBy = GroupByImpl{qec, variablesOnlyX, aliasesCountX, xyScan};
-    ASSERT_THAT(groupBy.computeGroupByObjectWithCount(),
+    ASSERT_THAT(groupBy.computeGroupByForIndexScanWithTwoVariables(),
                 optionalHasTable({{getId("<x>"), I(4)}, {getId("<z>"), I(1)}}));
   }
 
   // Group by subject without an alias, which yields the distinct subjects only.
   {
     auto groupBy = GroupByImpl{qec, variablesOnlyX, emptyAliases, xyScan};
-    EXPECT_THAT(groupBy.computeGroupByObjectWithCount(),
+    EXPECT_THAT(groupBy.computeGroupByForIndexScanWithTwoVariables(),
                 optionalHasTable({{getId("<x>")}, {getId("<z>")}}));
   }
 
   // Group by object.
   {
     auto groupBy = GroupByImpl{qec, variablesOnlyY, aliasesCountY, yxScan};
-    ASSERT_THAT(groupBy.computeGroupByObjectWithCount(),
+    ASSERT_THAT(groupBy.computeGroupByForIndexScanWithTwoVariables(),
                 optionalHasTable({{getId("\"A\""), I(1)},
                                   {getId("\"alpha\""), I(1)},
                                   {getId("\"älpha\""), I(1)},
@@ -1958,14 +1959,15 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCount) {
 }
 
 // _____________________________________________________________________________
-TEST_F(GroupByOptimizations, computeGroupByObjectWithCountWithLimitAndOffset) {
+TEST_F(GroupByOptimizations,
+       computeGroupByForIndexScanWithTwoVariablesWithLimitAndOffset) {
   // Group by subject.
   auto getId = makeGetId(qec->getIndex());
   {
     auto clone = xyScan->clone();
     clone->applyLimitOffset({1, 3}, false);
     GroupByImpl groupBy{qec, variablesOnlyX, aliasesCountX, std::move(clone)};
-    EXPECT_THAT(groupBy.computeGroupByObjectWithCount(),
+    EXPECT_THAT(groupBy.computeGroupByForIndexScanWithTwoVariables(),
                 optionalHasTable({{getId("<x>"), I(1)}}));
   }
 
@@ -1974,7 +1976,7 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCountWithLimitAndOffset) {
     auto clone = yxScan->clone();
     clone->applyLimitOffset({2, 2}, false);
     GroupByImpl groupBy{qec, variablesOnlyY, aliasesCountY, std::move(clone)};
-    EXPECT_THAT(groupBy.computeGroupByObjectWithCount(),
+    EXPECT_THAT(groupBy.computeGroupByForIndexScanWithTwoVariables(),
                 optionalHasTable(
                     {{getId("\"älpha\""), I(1)}, {getId("\"Beta\""), I(1)}}));
   }
@@ -1984,7 +1986,8 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCountWithLimitAndOffset) {
     auto clone = xyScan->clone();
     clone->applyLimitOffset({0, 1}, false);
     GroupByImpl groupBy{qec, variablesOnlyX, aliasesCountX, std::move(clone)};
-    EXPECT_THAT(groupBy.computeGroupByObjectWithCount(), optionalHasTable({}));
+    EXPECT_THAT(groupBy.computeGroupByForIndexScanWithTwoVariables(),
+                optionalHasTable({}));
   }
 }
 
@@ -1995,7 +1998,7 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCountWithLimitAndOffset) {
 // This would sometimes occur for queries of the form:
 //   `SELECT ?p (COUNT(?p) AS ?count) WHERE { ?s ?p <o2> } GROUP BY ?p`
 TEST(GroupByOptimizationsRegression,
-     computeGroupByObjectWithCountWithNonUniformCol0) {
+     computeGroupByForIndexScanWithTwoVariablesWithNonUniformCol0) {
   // All triples share the same predicate `<p>` but have different objects.
   // Use a non-default `rowsPerBlock` so that multiple triples land in
   // the same block.
@@ -2023,7 +2026,7 @@ TEST(GroupByOptimizationsRegression,
   auto getId = makeGetId(qec->getIndex());
   // Exactly one triple (`<s2> <p> <o2>`) matches `?s ?p <o2>`, so the count for
   // predicate `<p>` must be `1`, not the size of the whole block.
-  EXPECT_THAT(groupBy.computeGroupByObjectWithCount(),
+  EXPECT_THAT(groupBy.computeGroupByForIndexScanWithTwoVariables(),
               optionalHasTable({{getId("<p>"), I(1)}}));
 }
 
@@ -2144,7 +2147,7 @@ TEST(GroupByOptimizationsDeltaTriples, objectWithCountInsertInUniformBlock) {
   GroupByImpl groupBy{&qec, {varX}, aliases, scan};
 
   // After the insert, <x> has 3 triples with predicate <label3>, not 2.
-  EXPECT_THAT(groupBy.computeGroupByObjectWithCount(),
+  EXPECT_THAT(groupBy.computeGroupByForIndexScanWithTwoVariables(),
               optionalHasTable({{getId("<x>"), I(3)}}));
 }
 

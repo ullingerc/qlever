@@ -127,8 +127,8 @@ class Permutation {
                std::optional<ColumnIndices> columnSubset = std::nullopt) const;
 
   // For a given relation, determine the `col1Id`s and their counts. This is
-  // used for `computeGroupByObjectWithCount`. The `col0Id` must have metadata
-  // in `meta_`. The blocks are read on the `executor`, see
+  // used for `computeGroupByForIndexScanWithTwoVariables`. The `col0Id` must
+  // have metadata in `meta_`. The blocks are read on the `executor`, see
   // `CompressedRelationReader::getDistinctColIdsAndCounts`.
   IdTable getDistinctCol1IdsAndCounts(
       Id col0Id, const CancellationHandle& cancellationHandle,
