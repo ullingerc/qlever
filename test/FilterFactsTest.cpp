@@ -221,6 +221,9 @@ TEST(FilterFactsCanonicalizer, Lang) {
                                      ::testing::VariantWith<LangEquals>(
                                          LangEquals{V{"?y"}, rhs, exact}))));
   };
+
+  // `=` with the operands in either order, `IN` and `||`, also with a
+  // definition for `LANG(?y)` or for the constant.
   expect("", "LANG(?y) = \"en\"", {"en"});
   expect("", "\"en\" = LANG(?y)", {"en"});
   expect("BIND(LANG(?y) AS ?l)", "?l = \"en\"", {"en"});
@@ -228,12 +231,22 @@ TEST(FilterFactsCanonicalizer, Lang) {
   expect("", "LANG(?y) IN (\"en\", \"de\")", {"en", "de"});
   expect("BIND(LANG(?y) AS ?l)", "?l IN (\"en\", \"de\")", {"en", "de"});
   expect("", "LANG(?y) = \"en\" || LANG(?y) = \"de\"", {"en", "de"});
-  expect("VALUES ?l { \"en\" \"de\" }", "LANG(?y) = ?l", {"en", "de"}, false);
 
-  // Different variables or other comparisons.
-  for (std::string_view filter :
-       {"LANG(?y) = \"en\" || LANG(?ga) = \"de\"",
-        "LANG(?y) = \"en\" || LANG(?y) != \"de\"", "LANG(?y) != \"en\""}) {
+  // A constant with different values in different rows makes the comparison
+  // not exact, also in `IN` and on either side of `||`.
+  std::string_view values = "VALUES ?l { \"en\" \"de\" }";
+  expect(values, "LANG(?y) = ?l", {"en", "de"}, false);
+  expect(values, "LANG(?y) IN (?l, \"fr\")", {"en", "de", "fr"}, false);
+  expect(values, "LANG(?y) = ?l || LANG(?y) = \"fr\"", {"en", "de", "fr"},
+         false);
+  expect(values, "LANG(?y) = \"fr\" || LANG(?y) = ?l", {"fr", "en", "de"},
+         false);
+
+  // Different variables, other comparisons, or an operand that is not a
+  // constant.
+  for (std::string_view filter : {"LANG(?y) = \"en\" || LANG(?ga) = \"de\"",
+                                  "LANG(?y) = \"en\" || LANG(?y) != \"de\"",
+                                  "LANG(?y) != \"en\"", "LANG(?y) = ?ga"}) {
     EXPECT_THAT(canonical(filter, "VALUES ?y { \"a\"@en }").conjuncts_,
                 ElementsAre(::testing::Field(
                     &Conjunct::canonical_,
@@ -381,6 +394,8 @@ TEST(FilterFactsRecognizers, DistanceBound) {
 // Test that a `LangEquals` with plain string literals is recognized as
 // `LangIn`.
 TEST(FilterFactsRecognizers, LangIn) {
+  // Return the `LangIn` of `filter`, which must be a single conjunct. `?y` is
+  // bound by `VALUES`, like in the test `Lang` above.
   auto recognize = [](std::string_view filter,
                       std::string_view definitions = "") {
     auto conjuncts =
@@ -389,6 +404,9 @@ TEST(FilterFactsRecognizers, LangIn) {
     EXPECT_EQ(conjuncts.size(), 1u) << filter;
     return recognizeLangIn(conjuncts.at(0));
   };
+
+  // Plain string literals, also with the datatype `xsd:string` (which is the
+  // same RDF term as the plain literal).
   EXPECT_THAT(recognize("LANG(?y) IN (\"en\", \"de\")"),
               ::testing::Optional(LangIn{V{"?y"}, {"en", "de"}}));
   EXPECT_THAT(recognize("LANG(?y) = "

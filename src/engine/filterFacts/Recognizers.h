@@ -17,11 +17,13 @@
 #include "util/HashSet.h"
 
 // The recognition of typed facts in the canonical conjuncts of a FILTER (see
-// `Canonicalizer.h`). A fact holds if its conjunct holds. If the fact is exact
-// (it holds iff its conjunct holds, up to the rounding of the conversion of
-// units, see `canonicalize`), a rewrite of the query may replace the conjunct
-// by an operation that implements the fact. Otherwise, the conjunct must still
-// be applied after this operation.
+// `Canonicalizer.h`). A fact holds iff its conjunct holds (up to the rounding
+// of the conversion of units, see `canonicalize`), so a rewrite of the query
+// may replace the conjunct by an operation that implements the fact.
+//
+// NOTE: A fact with a member `exact_` that is false is the exception. It holds
+// if its conjunct holds, but not vice versa. A rewrite of the query may then
+// add an operation that implements the fact, but must keep the conjunct.
 namespace filterFacts {
 
 // The `distance_` (between two different operands, at least one of them a
@@ -45,7 +47,8 @@ std::optional<DistanceBound> recognizeDistanceBound(const Conjunct& conjunct);
 struct LangIn {
   Variable var_;
   ad_utility::HashSet<std::string> langs_;
-  // True iff the fact holds exactly when its conjunct holds.
+  // If true, the fact holds iff its conjunct holds. If false, the fact only
+  // follows from its conjunct (see `LangEquals::exact_`).
   bool exact_ = true;
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(LangIn, var_, langs_, exact_)
 };
